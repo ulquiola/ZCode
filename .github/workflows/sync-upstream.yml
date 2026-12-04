@@ -1,0 +1,61 @@
+name: Sync Upstream Main
+
+on:
+  schedule:
+    # UTC 每 6 小时运行一次，避开整点以降低公共 runner 排队概率。
+    - cron: "17 */6 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  # 定时与手动触发共用同一组，串行执行，避免同时操作 main。
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Fast-forward main from upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch upstream main
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/zai-org/ZCode.git
+          # 不拉取上游 tags，仅同步 main。
+          git fetch --no-tags upstream main
+
+      - name: Fast-forward main or stop
+        run: |
+          set -euo pipefail
+          before="$(git rev-parse HEAD)"
+          upstream="$(git rev-parse upstream/main)"
+          echo "main before:   ${before}"
+          echo "upstream main: ${upstream}"
+
+          if [ "${before}" = "${upstream}" ]; then
+            echo "main is already up to date with upstream; nothing to sync."
+            exit 0
+          fi
+
+          if ! git merge-base --is-ancestor "${before}" "${upstream}"; then
+            echo "::error::main has commits that are not in upstream/main; refusing to merge or force push."
+            echo "Local main:    ${before}"
+            echo "Upstream main: ${upstream}"
+            echo "Diverged commits (left: main only, right: upstream only):"
+            git log --oneline --left-right "${before}...${upstream}" | head -50 || true
+            exit 1
+          fi
+
+          # 仅允许 fast-forward，不产生合并提交。
+          git merge --ff-only "${upstream}"
+          git push origin HEAD:main
+          echo "main after:    $(git rev-parse HEAD)"
