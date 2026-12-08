@@ -1,61 +1,79 @@
-name: Sync Upstream Main
+name: sync-upstream
 
+# 把上游 zai-org/ZCode 的默认分支快进同步到本仓库 main。
+#
+# 优先用 secrets.SYNC_TOKEN（fine-grained PAT：本仓库 Contents: Read and write +
+# Workflows: Read and write）。内置 GITHUB_TOKEN 是 GitHub App token，按设计没有
+# workflows 权限：上游一旦改动 .github/workflows/*，git push 与 merge-upstream 都会
+# 被 422 拒绝（refusing to allow a GitHub App to create or update workflow）。
+# 未配置 SYNC_TOKEN 时回退 GITHUB_TOKEN：普通提交仍可同步，改 workflow 的提交会失败并打 warning。
 on:
   schedule:
-    # UTC 每 6 小时运行一次，避开整点以降低公共 runner 排队概率。
+    # UTC 每 6 小时的第 17 分（上海时间 01:17 / 07:17 / 13:17 / 19:17）。
     - cron: "17 */6 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  # 定时与手动触发共用同一组，串行执行，避免同时操作 main。
   group: sync-upstream-main
   cancel-in-progress: false
 
 jobs:
   sync:
-    name: Fast-forward main from upstream
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - name: Checkout main
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Fetch upstream main
+      - name: Fast-forward main from upstream
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          FALLBACK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          git remote add upstream https://github.com/zai-org/ZCode.git
-          # 不拉取上游 tags，仅同步 main。
-          git fetch --no-tags upstream main
-
-      - name: Fast-forward main or stop
-        run: |
-          set -euo pipefail
-          before="$(git rev-parse HEAD)"
-          upstream="$(git rev-parse upstream/main)"
-          echo "main before:   ${before}"
-          echo "upstream main: ${upstream}"
-
-          if [ "${before}" = "${upstream}" ]; then
-            echo "main is already up to date with upstream; nothing to sync."
-            exit 0
+          token="${SYNC_TOKEN:-}"
+          if [ -z "$token" ]; then
+            echo "::warning::SYNC_TOKEN 未配置，回退 GITHUB_TOKEN：普通提交可同步，上游改 .github/workflows/* 时会失败。请添加 fine-grained PAT（Contents + Workflows: Read and write）。"
+            token="$FALLBACK_TOKEN"
           fi
 
-          if ! git merge-base --is-ancestor "${before}" "${upstream}"; then
-            echo "::error::main has commits that are not in upstream/main; refusing to merge or force push."
-            echo "Local main:    ${before}"
-            echo "Upstream main: ${upstream}"
-            echo "Diverged commits (left: main only, right: upstream only):"
-            git log --oneline --left-right "${before}...${upstream}" | head -50 || true
-            exit 1
-          fi
+          resp=$(mktemp)
+          code=$(curl -sS -o "$resp" -w '%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/$REPO/merge-upstream" \
+            -d '{"branch":"main"}')
+          echo "HTTP $code"
+          cat "$resp"
+          echo
 
-          # 仅允许 fast-forward，不产生合并提交。
-          git merge --ff-only "${upstream}"
-          git push origin HEAD:main
-          echo "main after:    $(git rev-parse HEAD)"
+          case "$code" in
+            200)
+              mt=$(grep -o '"merge_type"[[:space:]]*:[[:space:]]*"[^"]*"' "$resp" | sed 's/.*"\([^"]*\)"$/\1/' || true)
+              echo "merge_type=$mt"
+              if [ -n "$mt" ] && [ "$mt" != "fast-forward" ] && [ "$mt" != "none" ]; then
+                echo "::error::merge_type=$mt，不是纯 fast-forward，拒绝接受该结果（请人工检查 $REPO 的 main）。"
+                exit 1
+              fi
+              echo "同步完成"
+              ;;
+            409)
+              echo "::error::main 与上游已分叉（本分支有上游没有的提交），拒绝自动同步。请人工处理。"
+              exit 1
+              ;;
+            401)
+              echo "::error::SYNC_TOKEN 无效或已过期，请重新签发 PAT 并更新 secret。"
+              exit 1
+              ;;
+            403|422)
+              echo "::error::token 权限不足（HTTP $code）。需要 Contents: Read and write 与 Workflows: Read and write；若提示 workflows permission，说明漏了 Workflows 权限。"
+              exit 1
+              ;;
+            *)
+              echo "::error::merge-upstream 调用失败（HTTP $code）"
+              exit 1
+              ;;
+          esac
