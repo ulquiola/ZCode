@@ -57,12 +57,15 @@ import {
   consumePendingSettingsPluginTab,
   consumePendingSettingsModelProviderTarget,
   consumePendingSettingsUsageTab,
+  consumePendingSettingsWorktreesTarget,
   resolveSettingsSection,
   setPendingSettingsSectionIntent,
   shouldFallbackSettingsUsageTabToApp,
   writeLastSettingsSectionPreference,
   type SettingsModelProviderTarget,
+  type SettingsWorktreesTarget,
 } from "@/lib/settingsNavigation.js";
+import { WorktreesSettingsSection } from "@/managed-worktrees/index.js";
 import { readSidebarUsageCodingPlanSourcePreference } from "@/lib/sidebarUsageCodingPlanProviderPreference.js";
 import {
   resolveEntitledAccountProviderAccess,
@@ -341,6 +344,10 @@ export function SettingsPage({
   });
   const [targetSourceServerId, setTargetSourceServerId] = useState(
     consumePendingSettingsSourceServerId,
+  );
+  // 项目菜单 › Worktrees 的落点（预选设备与项目）；version 让同一分区内的再次跳转重建页面状态。
+  const [worktreesTarget, setWorktreesTarget] = useState<SettingsWorktreesTarget | undefined>(
+    consumePendingSettingsWorktreesTarget,
   );
   const [searchTarget, setSearchTarget] = useState<{ id: SettingsSearchId } | null>(null);
   const [targetSourceServerDetails, setTargetSourceServerDetails] = useState(
@@ -697,6 +704,7 @@ export function SettingsPage({
   const navigateToSettingsSection = (section: SettingsSectionId, setting?: SettingsSearchId) => {
     setPluginNavigationOrigin(undefined);
     setTargetSourceServerId(undefined);
+    setWorktreesTarget(undefined);
     // SG-01：worktree 审核上下文只属于「去审核」那次导航；侧栏或搜索进入钩子时按普通入口。
     setHookWorkspacePath(undefined);
     setSettingsSectionNavigationVersion((version) => version + 1);
@@ -869,6 +877,7 @@ export function SettingsPage({
         // 设置入口是一级路由边界。即使仍落在同一 section，也必须销毁旧的 New/Edit/Detail 子状态。
         setSettingsSectionNavigationVersion((version) => version + 1);
         setTargetSourceServerId(section === "remoteDevices" ? detail?.sourceServerId : undefined);
+        setWorktreesTarget(section === "worktrees" ? detail?.worktreesTarget : undefined);
         setTargetSourceServerDetails(
           section === "remoteDevices" && detail?.sourceServerDetails === true,
         );
@@ -1068,11 +1077,13 @@ export function SettingsPage({
   );
   const handleDataBaseDirChange = useCallback(
     async (dir: string) => {
-      await localHostServices.settingService.updateDataBaseDir(dir || undefined);
+      await (platform.updateDataBaseDir
+        ? platform.updateDataBaseDir(dir || undefined)
+        : localHostServices.settingService.updateDataBaseDir(dir || undefined));
       // Bugfix: 迁移失败时不能先把本地状态改成失败路径，否则设置页会误显示为已切换。
       setDataBaseDir(dir);
     },
-    [localHostServices.settingService],
+    [localHostServices.settingService, platform],
   );
   const handleTaskAutoArchiveEnabledChange = useCallback(
     async (enabled: boolean) => {
@@ -1843,6 +1854,14 @@ export function SettingsPage({
                               signedIn={Boolean(user)}
                               onLogin={onLogin}
                               onOpenTask={onOpenTask}
+                            />
+                          ) : activeSection === "worktrees" && isDesktop ? (
+                            <WorktreesSettingsSection
+                              key={`worktrees:${settingsSectionNavigationVersion}`}
+                              workspacePath={activeWorkspacePath}
+                              workspaceIdentity={activeWorkspaceIdentity}
+                              {...(worktreesTarget ? { initialTarget: worktreesTarget } : {})}
+                              {...(onOpenTask ? { onOpenTask } : {})}
                             />
                           ) : activeSection === "usage" ? (
                             <UsageStatsSection

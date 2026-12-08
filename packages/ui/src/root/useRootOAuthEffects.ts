@@ -52,7 +52,6 @@ export async function handleOAuthCallbackSuccess(params: {
   }
   // selectedKey 与账号状态收敛后统一刷新 Account Source 与 Registry。
   await params.refreshProviderState();
-
   logger.info("[Root] OAuth 登录成功:", params.result.userInfo.username);
 }
 
